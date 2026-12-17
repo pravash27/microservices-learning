@@ -1,0 +1,8 @@
+{
+  "name": "rabbitmq-lab",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "services/*"
+  ]
+}

@@ -1,0 +1,208 @@
+# RabbitMQ Lab requests (VS Code "REST Client" extension)
+# Run `skaffold dev` first so the ports below are forwarded.
+# Click "Send Request" above each request.
+
+@orders = http://localhost:3000
+@inventory = http://localhost:3001
+@audit = http://localhost:3002
+@rabbit = http://localhost:15672/api
+@rabbitAuth = admin admin
+@vhost = %2F
+@workflow = shop.workflow
+@notifications = notifications
+
+###############################################################
+# Order service
+###############################################################
+
+### Health check
+GET {{orders}}/health
+
+### Create an order -> publishes order.created (+ email and SMS "order received")
+# @name createOrder
+POST {{orders}}/orders
+Content-Type: application/json
+
+{
+  "customer": "alice@example.com",
+  "phone": "+15550001111",
+  "items": [
+    { "sku": "BOOK-001", "qty": 2, "price": 15 },
+    { "sku": "PEN-042", "qty": 1, "price": 3 }
+  ]
+}
+
+### Get the order just created (run "Create an order" first)
+# Status: PENDING -> PAID -> FULFILLED | OUT_OF_STOCK, or PENDING -> PAYMENT_FAILED
+GET {{orders}}/orders/{{createOrder.response.body.orderId}}
+
+### Create an order with a random customer and quantity
+POST {{orders}}/orders
+Content-Type: application/json
+
+{
+  "customer": "user-{{$randomInt 1 1000}}@example.com",
+  "phone": "+1555{{$randomInt 1000000 9999999}}",
+  "items": [{ "sku": "PEN-042", "qty": {{$randomInt 1 5}}, "price": 3 }]
+}
+
+### Order more mugs than in stock (2) -> paid, then OUT_OF_STOCK
+POST {{orders}}/orders
+Content-Type: application/json
+
+{
+  "customer": "carol@example.com",
+  "items": [{ "sku": "MUG-007", "qty": 3, "price": 12 }]
+}
+
+### Order an unknown SKU -> paid, then OUT_OF_STOCK (available 0). No phone -> email only, SMS skipped
+POST {{orders}}/orders
+Content-Type: application/json
+
+{
+  "customer": "dave@example.com",
+  "items": [{ "sku": "UNICORN-1", "qty": 1, "price": 99 }]
+}
+
+### Invalid order -> 400
+POST {{orders}}/orders
+Content-Type: application/json
+
+{ "customer": "bob@example.com", "items": [] }
+
+### List all orders
+GET {{orders}}/orders
+
+###############################################################
+# Inventory service
+###############################################################
+
+### Health check
+GET {{inventory}}/health
+
+### List products and stock
+GET {{inventory}}/products
+
+### Get one product
+GET {{inventory}}/products/MUG-007
+
+### Restock a product
+POST {{inventory}}/products/MUG-007/restock
+Content-Type: application/json
+
+{ "qty": 5 }
+
+###############################################################
+# Audit service (every event from both exchanges, in memory)
+###############################################################
+
+### All events (newest last, default limit 100)
+GET {{audit}}/events
+
+### Everything that happened to the order just created (run "Create an order" first)
+GET {{audit}}/events?orderId={{createOrder.response.body.orderId}}
+
+### Only payment events (trailing * works like a prefix match)
+GET {{audit}}/events?routingKey=payment.*
+
+### Only notifications (fanout exchange)
+GET {{audit}}/events?exchange=notifications&limit=20
+
+### Count per exchange / routing key
+GET {{audit}}/events/summary
+
+###############################################################
+# RabbitMQ Management HTTP API (handy for inspecting state)
+###############################################################
+
+### Overview: message rates, totals, node info
+GET {{rabbit}}/overview
+Authorization: Basic {{rabbitAuth}}
+
+### List all queues
+GET {{rabbit}}/queues
+Authorization: Basic {{rabbitAuth}}
+
+### Inspect the inventory queue (messages ready/unacked, consumers)
+GET {{rabbit}}/queues/{{vhost}}/inventory.reserve
+Authorization: Basic {{rabbitAuth}}
+
+### Inspect the payment queue (messages ready/unacked, consumers)
+GET {{rabbit}}/queues/{{vhost}}/payment.order-created
+Authorization: Basic {{rabbitAuth}}
+
+### Peek at messages in the payment queue (requeued, not consumed)
+# Tip: scale payment to 0 first so messages stay in the queue:
+#   kubectl -n rabbitmq-lab scale deploy/payment-service --replicas=0
+POST {{rabbit}}/queues/{{vhost}}/payment.order-created/get
+Authorization: Basic {{rabbitAuth}}
+Content-Type: application/json
+
+{
+  "count": 5,
+  "ackmode": "ack_requeue_true",
+  "encoding": "auto"
+}
+
+### Purge the email notification queue
+DELETE {{rabbit}}/queues/{{vhost}}/notification.email/contents
+Authorization: Basic {{rabbitAuth}}
+
+### List exchanges
+GET {{rabbit}}/exchanges
+Authorization: Basic {{rabbitAuth}}
+
+### Bindings from shop.workflow (topic): which queue gets which routing key
+GET {{rabbit}}/exchanges/{{vhost}}/{{workflow}}/bindings/source
+Authorization: Basic {{rabbitAuth}}
+
+### Bindings from notifications (fanout): email + SMS queues
+GET {{rabbit}}/exchanges/{{vhost}}/{{notifications}}/bindings/source
+Authorization: Basic {{rabbitAuth}}
+
+### List connections
+GET {{rabbit}}/connections
+Authorization: Basic {{rabbitAuth}}
+
+### List consumers
+GET {{rabbit}}/consumers
+Authorization: Basic {{rabbitAuth}}
+
+### Publish a fake payment.succeeded to shop.workflow (bypasses payment-service)
+# Inventory reduces stock. order-service logs "unknown order" (and sends no notification)
+# unless the orderId exists.
+POST {{rabbit}}/exchanges/{{vhost}}/{{workflow}}/publish
+Authorization: Basic {{rabbitAuth}}
+Content-Type: application/json
+
+{
+  "properties": { "content_type": "application/json", "delivery_mode": 2 },
+  "routing_key": "payment.succeeded",
+  "payload": "{\"orderId\":\"manual-{{$randomInt 1 100000}}\",\"customer\":\"test@example.com\",\"amount\":15,\"status\":\"SUCCEEDED\",\"items\":[{\"sku\":\"BOOK-001\",\"qty\":1}]}",
+  "payload_encoding": "string"
+}
+
+### Publish a notification straight to the fanout exchange (routing key ignored)
+# Both the email and the SMS channel log it.
+POST {{rabbit}}/exchanges/{{vhost}}/{{notifications}}/publish
+Authorization: Basic {{rabbitAuth}}
+Content-Type: application/json
+
+{
+  "properties": { "content_type": "application/json" },
+  "routing_key": "anything-is-ignored",
+  "payload": "{\"orderId\":\"manual\",\"status\":\"PROMO\",\"email\":\"test@example.com\",\"phone\":\"+15550009999\",\"subject\":\"Sale\",\"text\":\"20% off today\"}",
+  "payload_encoding": "string"
+}
+
+### Publish an unrouted routing key (no queue bound -> message is dropped)
+POST {{rabbit}}/exchanges/{{vhost}}/{{workflow}}/publish
+Authorization: Basic {{rabbitAuth}}
+Content-Type: application/json
+
+{
+  "properties": {},
+  "routing_key": "shipping.dispatched",
+  "payload": "{}",
+  "payload_encoding": "string"
+}

@@ -1,0 +1,112 @@
+apiVersion: skaffold/v4beta11
+kind: Config
+metadata:
+  name: rabbitmq-lab
+build:
+  local:
+    push: false   # docker-desktop shares the local Docker image store
+  artifacts:
+    - image: rabbitmq-broker
+      context: rabbitmq
+      docker:
+        dockerfile: Dockerfile
+    - image: order-service
+      context: .
+      docker:
+        dockerfile: services/order/Dockerfile
+      sync:
+        manual:
+          - src: "services/order/src/**/*.js"
+            dest: /app
+          - src: "shared/**/*.js"
+            dest: /app
+    - image: payment-service
+      context: .
+      docker:
+        dockerfile: services/payment/Dockerfile
+      sync:
+        manual:
+          - src: "services/payment/src/**/*.js"
+            dest: /app
+          - src: "shared/**/*.js"
+            dest: /app
+    - image: inventory-service
+      context: .
+      docker:
+        dockerfile: services/inventory/Dockerfile
+      sync:
+        manual:
+          - src: "services/inventory/src/**/*.js"
+            dest: /app
+          - src: "shared/**/*.js"
+            dest: /app
+    - image: email-service
+      context: .
+      docker:
+        dockerfile: services/email/Dockerfile
+      sync:
+        manual:
+          - src: "services/email/src/**/*.js"
+            dest: /app
+          - src: "shared/**/*.js"
+            dest: /app
+    - image: sms-service
+      context: .
+      docker:
+        dockerfile: services/sms/Dockerfile
+      sync:
+        manual:
+          - src: "services/sms/src/**/*.js"
+            dest: /app
+          - src: "shared/**/*.js"
+            dest: /app
+    - image: audit-service
+      context: .
+      docker:
+        dockerfile: services/audit/Dockerfile
+      sync:
+        manual:
+          - src: "services/audit/src/**/*.js"
+            dest: /app
+          - src: "shared/**/*.js"
+            dest: /app
+manifests:
+  rawYaml:
+    - k8s/00-namespace.yaml
+    - k8s/01-rabbitmq.yaml
+    - k8s/02-order.yaml
+    - k8s/03-payment.yaml
+    - k8s/04-inventory.yaml
+    - k8s/05-email.yaml
+    - k8s/06-sms.yaml
+    - k8s/07-audit.yaml
+deploy:
+  kubectl: {}
+  logs:
+    prefix: container   # each line is prefixed with [pod container]
+portForward:
+  - resourceType: service
+    resourceName: rabbitmq
+    namespace: rabbitmq-lab
+    port: 15672
+    localPort: 15672
+  - resourceType: service
+    resourceName: rabbitmq
+    namespace: rabbitmq-lab
+    port: 5672
+    localPort: 5672
+  - resourceType: service
+    resourceName: order-service
+    namespace: rabbitmq-lab
+    port: 3000
+    localPort: 3000
+  - resourceType: service
+    resourceName: inventory-service
+    namespace: rabbitmq-lab
+    port: 3001
+    localPort: 3001
+  - resourceType: service
+    resourceName: audit-service
+    namespace: rabbitmq-lab
+    port: 3002
+    localPort: 3002
